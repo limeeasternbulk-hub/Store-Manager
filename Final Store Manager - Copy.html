@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Store Material Management</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; }
+    table { border-collapse: collapse; width: 100%; margin-top: 10px; }
+    th, td { border: 1px solid #ccc; padding: 8px; text-align: left; }
+    th { background: #f4f4f4; }
+    button { margin: 5px; padding: 6px 10px; cursor: pointer; }
+    #controls { margin: 10px 0 15px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    input[type="text"], input[type="number"], input[type="password"] { margin: 4px; padding: 6px; }
+    #loginPage { text-align:center; margin-top:100px; }
+    .badge { display:inline-block; padding:4px 8px; border-radius:12px; background:#eef; border:1px solid #99c; font-size:12px; margin-left:8px; }
+    .tabs { margin-top: 6px; }
+    .tabbtn { border: 1px solid #ccc; background:#fafafa; }
+    .tabbtn.active { background:#e7f1ff; border-color:#77a; }
+    .danger { background:#ffecec; border:1px solid #ff8a8a; }
+    .right { margin-left:auto; }
+  </style>
+</head>
+<body>
+
+<div id="loginPage">
+  <h2>🔐 Enter Password</h2>
+  <input type="password" id="passwordInput" placeholder="Enter Password">
+  <button onclick="checkPassword()">Login</button>
+</div>
+
+<div id="appPage" style="display:none;">
+  <div style="display:flex; align-items:center; gap:8px;">
+    <h2 style="margin:0;">📦 Store Material Management</h2>
+    <span id="roleBadge" class="badge"></span>
+    <span id="sessionInfo" class="badge" title="Auto logout after inactivity">Session active</span>
+  </div>
+
+  <div class="tabs">
+    <button class="tabbtn active" id="tabStockBtn" onclick="switchTab('stock')">Stock</button>
+    <button class="tabbtn" id="tabHistoryBtn" onclick="switchTab('history')">History</button>
+  </div>
+
+  <div id="controls"></div>
+
+  <!-- ADD FORM (admin only, in Stock tab) -->
+  <div id="addForm" style="display:none; margin-bottom:10px;">
+    <input type="text" id="newCode" placeholder="Item Code">
+    <input type="text" id="newDesc" placeholder="Item Description">
+    <input type="number" id="newPrice" placeholder="Unit Price">
+    <input type="number" id="newQty" placeholder="Add Quantity">
+    <button onclick="addItem()">Add</button>
+    <button onclick="hideAddForm()">Cancel</button>
+  </div>
+
+  <!-- STOCK TABLE -->
+  <div id="stockSection">
+    <table id="stockTable">
+      <thead>
+        <tr>
+          <th>Sr.No</th>
+          <th>Item Code</th>
+          <th>Item Description</th>
+          <th>Unit Price</th>
+          <th>Balance Quantity</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <!-- HISTORY TABLE -->
+  <div id="historySection" style="display:none;">
+    <table id="historyTable">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Date & Time</th>
+          <th>Action</th>
+          <th>Item Code</th>
+          <th>Description</th>
+          <th>Quantity</th>
+          <th>Balance After</th>
+          <th>Performed By</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+let stockData = [];
+let historyData = [];
+let userRole = ""; // 'admin' or 'viewer'
+let sessionTimer;
+const SESSION_TIMEOUT = 10 * 60 * 1000; // 10 minutes
+
+// ================= LocalStorage =================
+function saveStock(){ localStorage.setItem("stockData", JSON.stringify(stockData)); }
+function loadStock(){ const d = localStorage.getItem("stockData"); stockData = d? JSON.parse(d): []; }
+function saveHistory(){ localStorage.setItem("historyData", JSON.stringify(historyData)); }
+function loadHistory(){ const d = localStorage.getItem("historyData"); historyData = d? JSON.parse(d): []; }
+
+// ================= Excel Import/Export =================
+function handleFile(e){
+  const file = e.target.files[0];
+  const reader = new FileReader();
+  reader.onload = function(evt){
+    const data = new Uint8Array(evt.target.result);
+    const workbook = XLSX.read(data, {type:'array'});
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json(sheet, {header:1});
+    stockData = [];
+    rows.slice(1).forEach((row,i)=>{
+      if(row.length>=5){
+        stockData.push({sr:i+1, code:row[1]||"", desc:row[2]||"", price:Number(row[3]||0), qty:Number(row[4]||0)});
+      }
+    });
+    renderStock(); saveStock();
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+function importFile(){
+  const fileInput = document.getElementById('fileInput');
+  if(!fileInput.files.length){ 
+    alert("Please choose a file first"); 
+    return; 
+  }
+  handleFile({ target: fileInput });
+}
+
+function downloadExcel(){
+  const ws = XLSX.utils.json_to_sheet(stockData.map((item,i)=>({
+    "Sr.No": i+1,
+    "Item Code": item.code,
+    "Item Description": item.desc,
+    "Unit Price": item.price,
+    "Balance Quantity": item.qty
+  })));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Stock");
+  XLSX.writeFile(wb, "CurrentStock.xlsx");
+}
+
+function exportHistory(){
+  const ws = XLSX.utils.json_to_sheet(historyData.map((h,i)=>({
+    "S.No": i+1,
+    "Date Time": h.dt,
+    "Action": h.action,
+    "Item Code": h.code,
+    "Description": h.desc,
+    "Quantity": h.qty,
+    "Balance After": h.balance,
+    "Performed By": h.by || ''
+  })));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "History");
+  XLSX.writeFile(wb, "History.xlsx");
+}
+
+// ================= Renderers =================
+function renderStock(){
+  const tbody = document.querySelector('#stockTable tbody');
+  tbody.innerHTML = "";
+  stockData.forEach((item, i) => {
+    const tr = document.createElement('tr');
+    const consumeBtn = (userRole) ? `<button onclick=\"consumeMaterial(${i})\">Consume</button>` : ``;
+    const adminBtns = (userRole==='admin') ? `
+        <button onclick=\"editRow(${i}, this)\">Edit</button>
+        <button onclick=\"removeRow(${i})\">Remove</button>` : ``;
+    tr.innerHTML = `
+      <td>${i+1}</td>
+      <td>${item.code}</td>
+      <td>${item.desc}</td>
+      <td>${item.price}</td>
+      <td>${item.qty}</td>
+      <td>${consumeBtn}${adminBtns}</td>`;
+    tbody.appendChild(tr);
+  });
+}
+
+function renderHistory(){
+  const tbody = document.querySelector('#historyTable tbody');
+  tbody.innerHTML = "";
+  historyData.forEach((h, i) => {
+    const tr = document.createElement('tr');
+    if(h.action === 'Consumed'){
+      tr.className = (h.by === 'Admin') ? 'consume-admin' : (h.by === 'Viewer' ? 'consume-viewer' : '');
+    }
+    tr.innerHTML = `
+      <td>${i+1}</td>
+      <td>${h.dt}</td>
+      <td>${h.action}</td>
+      <td>${h.code}</td>
+      <td>${h.desc}</td>
+      <td>${h.qty}</td>
+      <td>${h.balance}</td>
+      <td>${h.by || ''}</td>`;
+    tbody.appendChild(tr);
+  });
+}
+
+// ================= Helpers =================
+function nowString(){
+  const d = new Date();
+  const pad = n => String(n).padStart(2,'0');
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function logHistory(action, item, deltaQty, newBalance){
+  const actor = (userRole === 'admin') ? 'Admin' : (userRole === 'viewer' ? 'Viewer' : '');
+  historyData.push({ dt: nowString(), action, code: item.code, desc: item.desc, qty: Number(deltaQty), balance: Number(newBalance), by: actor });
+  saveHistory();
+  if(currentTab === 'history') renderHistory();
+}
+
+// ================= Add / Edit / Remove / Consume =================
+function showAddForm(){ if(userRole!=="admin") return; document.getElementById('addForm').style.display='block'; }
+function hideAddForm(){ document.getElementById('addForm').style.display='none'; }
+
+function addItem(){
+  if(userRole!=="admin") return;
+  const code = document.getElementById('newCode').value.trim();
+  const desc = document.getElementById('newDesc').value.trim();
+  const price = Number(document.getElementById('newPrice').value)||0;
+  const qty = Number(document.getElementById('newQty').value)||0;
+  if(!code || !desc){ alert('Item Code & Description required'); return; }
+
+  let existing = stockData.find(item => item.code === code);
+  if(existing){
+    existing.desc = existing.desc || desc;
+    existing.price = price || existing.price;
+    existing.qty = Number(existing.qty) + qty;
+    logHistory('Added', existing, qty, existing.qty);
+  } else {
+    const item = { sr: stockData.length+1, code, desc, price, qty };
+    stockData.push(item);
+    logHistory('Added', item, qty, qty);
+  }
+  renderStock(); saveStock(); hideAddForm();
+  document.getElementById('newCode').value="";
+  document.getElementById('newDesc').value="";
+  document.getElementById('newPrice').value="";
+  document.getElementById('newQty').value="";
+}
+
+function editRow(index, btn){
+  if(userRole!=="admin") return;
+  const row = btn.closest('tr');
+  if(btn.textContent === "Edit"){
+    row.querySelectorAll('td').forEach((td,j)=>{ if(j>0 && j<5) td.contentEditable=true; });
+    btn.textContent = "Save";
+  } else {
+    const cells = row.querySelectorAll('td');
+    stockData[index].code = cells[1].textContent.trim();
+    stockData[index].desc = cells[2].textContent.trim();
+    stockData[index].price = Number(cells[3].textContent)||0;
+    stockData[index].qty = Number(cells[4].textContent)||0;
+    row.querySelectorAll('td').forEach((td,j)=>{ if(j>0 && j<5) td.contentEditable=false; });
+    btn.textContent = "Edit";
+    saveStock();
+    renderStock();
+  }
+}
+
+function removeRow(index){
+  if(userRole!=="admin") return;
+  if(confirm("Remove this item?")){
+    stockData.splice(index,1);
+    renderStock(); saveStock();
+  }
+}
+
+function consumeMaterial(index){
+  if(!userRole) return; // must be logged in
+  const howMuch = Number(prompt("Enter quantity to consume:"));
+  if(isNaN(howMuch) || howMuch <= 0){ alert("Invalid quantity"); return; }
+  if(howMuch > Number(stockData[index].qty)){ alert("Not enough stock!"); return; }
+  stockData[index].qty = Number(stockData[index].qty) - howMuch;
+  logHistory('Consumed', stockData[index], -howMuch, stockData[index].qty);
+  renderStock(); saveStock();
+
+  // 🚨 Webhook trigger when stock is 0
+  if(stockData[index].qty === 0){
+    const payload = {
+      srNo: index+1,
+      itemCode: stockData[index].code,
+      description: stockData[index].desc,
+      unitPrice: stockData[index].price,
+      consumedQty: howMuch,
+      balanceQty: stockData[index].qty,
+      performedBy: (userRole==='admin') ? 'Admin' : 'Viewer',
+      timestamp: new Date().toISOString()
+    };
+    fetch("https://script.google.com/macros/s/AKfycby0GIDXU647HA1weVjFen0CRAOMLozXZLvH2ePRLA_dQ3oYVVEad4f6COBymeJVGfo/exec", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload),
+      mode: "no-cors"
+    });
+  }
+}
+
+// ================= Tabs & Controls =================
+let currentTab = 'stock';
+function switchTab(tab){
+  currentTab = tab;
+  document.getElementById('stockSection').style.display = (tab==='stock')? 'block':'none';
+  document.getElementById('historySection').style.display = (tab==='history')? 'block':'none';
+  document.getElementById('tabStockBtn').classList.toggle('active', tab==='stock');
+  document.getElementById('tabHistoryBtn').classList.toggle('active', tab==='history');
+  renderControls();
+  if(tab==='stock') renderStock(); else renderHistory();
+}
+
+function renderControls(){
+  const c = document.getElementById('controls');
+  c.innerHTML = '';
+  if(currentTab==='stock'){
+    if(userRole==='admin'){
+      c.innerHTML += `<input type="file" id="fileInput" accept=".xlsx,.xls,.csv">`;
+      c.innerHTML += `<button onclick="importFile()">📥 Import</button>`;
+      c.innerHTML += `<button onclick="showAddForm()">➕ Add Item</button>`;
+      c.innerHTML += `<span class="right"></span>`;
+    }
+    c.innerHTML += `<button onclick="downloadExcel()">⬇️ Export Stock</button>`;
+    c.innerHTML += `<button class="right" onclick="logout()">🚪 Logout</button>`;
+  } else if(currentTab==='history'){
+    c.innerHTML += `<button onclick="exportHistory()">⬇️ Export History</button>`;
+    if(userRole==='admin'){
+      c.innerHTML += `<button class="danger" onclick="clearHistory()">🧹 Clear History</button>`;
+    }
+    c.innerHTML += `<span class="right"></span>`;
+    c.innerHTML += `<button class="right" onclick="logout()">🚪 Logout</button>`;
+  }
+}
+
+function clearHistory(){
+  if(userRole!=="admin") return;
+  if(confirm('Are you sure you want to clear history? This cannot be undone.')){
+    historyData = [];
+    saveHistory();
+    renderHistory();
+  }
+}
+
+// ================= Login / Session =================
+function checkPassword(){
+  const pwd = document.getElementById('passwordInput').value;
+  if(pwd === '087435') userRole = 'admin';
+  else if(pwd === '123456') userRole = 'viewer';
+  else { alert('Wrong password'); return; }
+  startApp();
+}
+
+function startApp(){
+  document.getElementById('loginPage').style.display='none';
+  document.getElementById('appPage').style.display='block';
+  document.getElementById('roleBadge').textContent = (userRole==='admin') ? 'Role: Admin' : 'Role: Viewer';
+  loadStock();
+  loadHistory();
+  switchTab('stock');
+  resetSessionTimer();
+}
+
+function logout(){
+  document.getElementById('appPage').style.display='none';
+  document.getElementById('loginPage').style.display='block';
+  document.getElementById('passwordInput').value = '';
+  userRole = '';
+  clearTimeout(sessionTimer);
+}
+
+function resetSessionTimer(){
+  clearTimeout(sessionTimer);
+  sessionTimer = setTimeout(()=>{ alert('Session expired. Please log in again.'); logout(); }, SESSION_TIMEOUT);
+}
+['click','keydown','mousemove','scroll'].forEach(evt => {
+  document.addEventListener(evt, ()=>{ if(userRole) resetSessionTimer(); });
+});
+</script>
+
+</body>
+</html>
